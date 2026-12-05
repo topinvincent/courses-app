@@ -19,7 +19,7 @@ function toast(t) { const e = $("#toast"); e.textContent = t; e.hidden = false; 
 // ---------- Réglages (stockés sur l'appareil) ----------
 const lire = k => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
 const ecrire = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
-const cfg = () => ({ token: lire("gh_token"), repo: lire("gh_repo") || "topinvincent/courses-data", cle: lire("anthropic_key") });
+const cfg = () => ({ token: lire("gh_token"), repo: lire("gh_repo") || "topinvincent/courses-data", cle: lire("anthropic_key"), rech: { leclerc: lire("rech_leclerc"), intermarche: lire("rech_intermarche") || "https://www.intermarche.com/recherche/lait" } });
 
 // ---------- Stockage : data.json dans le dépôt GitHub privé ----------
 let data = null, sha = null, attente = [], envoi = null, raisons = {};
@@ -97,6 +97,7 @@ function afficher() {
   $("#foot").textContent = "La liste se remplit seule. Après chaque commande, appuie sur « J'ai passé la commande » : l'appli enregistre ce qui a été acheté, recalcule ce que vous achetez souvent et à quel rythme (sur les 4 derniers mois), puis prépare la liste suivante.";
 
   if (vue === "histo") return afficherHisto();
+  if (vue === "panier") return afficherPanier();
   const { S, N } = stats(data);
   const montres = vue === "liste" ? [...new Set([...ids, ...[...retires].filter(id => P[id])])] : Object.keys(P);
   if (!montres.length) { $("#list").innerHTML = `<div class="msg">La liste est vide. Importe une facture ou ajoute un produit.</div>`; return; }
@@ -116,12 +117,65 @@ function afficher() {
     }).join("");
   }).join("");
 }
+// ---------- Mode « remplir le panier » ----------
+let magPanier = null;
+// Texte de recherche : le nom du produit chez ce magasin, sans le poids ni le conditionnement.
+function termeRecherche(p, m) {
+  let n = p.offres?.[m]?.nom || p.nom;
+  n = n.replace(/, UNE MARQUE INTERMARCH[ÉE]/i, "").replace(/^LE CHOIX DU PRIMEUR - /i, "");
+  n = n.split(",")[0].replace(/\s+-\s+[\d.,]+\s*(g|kg|ml|cl|l|L)\b.*$/i, "").replace(/\s+-\s+x?\d+.*$/i, "").replace(/\s+-\s+/g, " ");
+  return n.trim().slice(0, 80);
+}
+function lienRecherche(m, terme) {
+  const modele = cfg().rech[m];
+  if (!modele) return null;
+  const q = encodeURIComponent(terme);
+  if (/lait/i.test(modele)) return modele.replace(/lait/i, q);
+  return modele + (modele.includes("?") ? "&" : "") + q;
+}
+function afficherPanier() {
+  const mags = Object.keys(MAGS()); magPanier ??= data.panier?.magasin || mags[0];
+  const L = data.liste || {}, P = data.produits;
+  const faits = new Set(data.panier?.magasin === magPanier ? data.panier.faits : []);
+  const ids = Object.keys(L).filter(id => P[id]).sort((a, b) => ordre(P[a].rayon) - ordre(P[b].rayon) || P[a].nom.localeCompare(P[b].nom));
+  const n = ids.filter(id => faits.has(id)).length;
+  const sansLien = !cfg().rech[magPanier];
+  $("#list").innerHTML = `<div class="panel">
+      <div class="actions" style="margin-top:0">${mags.map(m => `<button type="button" data-mag="${esc(m)}" class="${m === magPanier ? "pri" : ""}">${esc(nomMag(m))}</button>`).join("")}</div>
+      <p class="note">Appuie sur « Chercher » : la recherche s'ouvre chez ${esc(nomMag(magPanier))} et le nom est copié. Ajoute le produit au panier, reviens ici et coche-le. <b>${n} / ${ids.length}</b> faits.</p>
+      ${sansLien ? `<p class="note warn">Adresse de recherche ${esc(nomMag(magPanier))} pas encore réglée : ouvre Plus… → Réglages. En attendant, le bouton copie juste le nom.</p>` : ""}
+      <p class="note">Sur ordinateur, tu peux aussi demander à Claude « remplis le panier ${esc(nomMag(magPanier))} » : il lit cette liste directement.</p>
+      ${n ? `<button type="button" id="btnPanierZero">Tout décocher</button>` : ""}
+    </div>` + ids.map(id => {
+      const p = P[id], t = termeRecherche(p, magPanier), url = lienRecherche(magPanier, t), fait = faits.has(id);
+      const prix = prixDe(p, magPanier);
+      return `<div class="row${fait ? " off" : ""}" data-pid="${esc(id)}">
+        <input type="checkbox" ${fait ? "checked" : ""} aria-label="Ajouté au panier">
+        <div class="n">${L[id] > 1 ? `<b>${L[id]} ×</b> ` : ""}${esc(p.nom)}<em>${prix != null ? esc(eur(prix)) + " · " : ""}recherche : ${esc(t)}</em></div>
+        ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener" data-copie="${esc(t)}">Chercher</a>` : `<button type="button" data-copie="${esc(t)}">Copier</button>`}
+      </div>`;
+    }).join("");
+}
+$("#list").addEventListener("click", e => {
+  const mb = e.target.closest("[data-mag]"); if (mb) { magPanier = mb.dataset.mag; return afficher(); }
+  const c = e.target.closest("[data-copie]"); if (c) { navigator.clipboard?.writeText(c.dataset.copie).catch(() => {}); if (c.tagName === "BUTTON") toast("Copié : " + c.dataset.copie); }
+  if (e.target.id === "btnPanierZero") modifier(d => { d.panier = { magasin: magPanier, faits: [] }; }, "Panier remis à zéro");
+}, true);
+function cocherPanier(id, on) {
+  const m = magPanier;
+  modifier(d => {
+    if (d.panier?.magasin !== m) d.panier = { magasin: m, faits: [] };
+    const f = new Set(d.panier.faits); if (on) f.add(id); else f.delete(id); d.panier.faits = [...f];
+  }, "Panier en cours");
+}
+
 function afficherHisto() {
   const c = [...data.commandes].sort((a, b) => b.date.localeCompare(a.date));
   $("#list").innerHTML = c.length ? c.map(x => `<div class="histo"><b>${esc(dateFr(x.date))}</b><span>${esc(nomMag(x.magasin || "leclerc"))} · ${x.articles.length} produits</span><span>${x.total ? esc(eur(x.total)) : ""}</span></div>`).join("") : `<div class="msg">Aucune commande pour l'instant.</div>`;
 }
 
 $("#list").addEventListener("change", e => {
+  const pr = e.target.closest("[data-pid]"); if (pr) return cocherPanier(pr.dataset.pid, e.target.checked);
   const r = e.target.closest(".row"); if (!r) return; const id = r.dataset.id, on = e.target.checked;
   const q = data.produits[id]?.qte || 1;
   if (on) retires.delete(id); else retires.add(id);
@@ -161,7 +215,7 @@ $("#choixMagasin").addEventListener("click", e => {
   const total = ids.reduce((s, id) => s + (prixDe(data.produits[id], m) ?? prixEstime(data.produits[id])) * L[id], 0);
   modifier(d => {
     d.commandes.push({ date: aujourdhui(), magasin: m, total: Math.round(total * 100) / 100, source: "manuel", articles: ids.map(id => ({ id, qte: L[id] })) });
-    const p = proposer(d); d.liste = p.liste; d.listeAuto = aujourdhui();
+    const p = proposer(d); d.liste = p.liste; d.listeAuto = aujourdhui(); d.panier = null;
   }, "Commande passée chez " + nomMag(m));
   raisons = proposer(data).raisons; retires.clear(); toast(`Commande ${nomMag(m)} enregistrée. Liste suivante prête.`);
 });
@@ -194,7 +248,7 @@ $("#fFacture").addEventListener("change", async e => {
     let res = [];
     modifier(d => { res = lues.map(f => ({ date: f.date, ...importerFacture(d, f) })); if (!d.liste) { d.liste = proposer(d).liste; d.listeAuto = aujourdhui(); } }, "Import de facture");
     raisons = proposer(data).raisons; afficher();
-    toast(res.map(r => r.deja ? `${dateFr(r.date)} : déjà importée` : `${dateFr(r.date)} : ${r.articles} produits${r.nouveaux ? `, ${r.nouveaux} nouveaux` : ""}`).join(" · ") + ". Nouvelle liste prête.");
+    toast(res.map(r => r.deja ? `${nomMag(r.magasin)} du ${dateFr(r.date)} : déjà importée` : `${nomMag(r.magasin)} du ${dateFr(r.date)} : ${r.articles} produits${r.nouveaux ? `, ${r.nouveaux} nouveaux` : ""}${r.ruptures ? `, ${r.ruptures} en rupture` : ""}`).join(" · ") + ". Prix mis à jour, nouvelle liste prête.");
   } catch (err) { toast(err.message || "Facture illisible"); }
 });
 
@@ -270,14 +324,14 @@ $("#photoPanel").addEventListener("click", e => {
 
 // ---------- Réglages et démarrage ----------
 function ouvrirReglages() {
-  const c = cfg(); $("#rToken").value = c.token; $("#rRepo").value = c.repo; $("#rCle").value = c.cle;
+  const c = cfg(); $("#rToken").value = c.token; $("#rRepo").value = c.repo; $("#rCle").value = c.cle; $("#rRechLeclerc").value = lire("rech_leclerc"); $("#rRechIntermarche").value = lire("rech_intermarche");
   $("#vueListe").hidden = true; $("#vueReglages").hidden = false; $("#btnAnnuler").hidden = !c.token;
 }
 $("#btnReglages").onclick = ouvrirReglages;
 $("#btnAnnuler").onclick = () => { $("#vueReglages").hidden = true; $("#vueListe").hidden = false; };
 $("#formReglages").addEventListener("submit", e => {
   e.preventDefault();
-  ecrire("gh_token", $("#rToken").value.trim()); ecrire("gh_repo", $("#rRepo").value.trim()); ecrire("anthropic_key", $("#rCle").value.trim());
+  ecrire("gh_token", $("#rToken").value.trim()); ecrire("gh_repo", $("#rRepo").value.trim()); ecrire("anthropic_key", $("#rCle").value.trim()); ecrire("rech_leclerc", $("#rRechLeclerc").value.trim()); ecrire("rech_intermarche", $("#rRechIntermarche").value.trim());
   demarrer();
 });
 async function demarrer() {

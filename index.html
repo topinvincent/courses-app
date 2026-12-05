@@ -32,7 +32,7 @@
     </div>
     <div class="menu" id="menu" hidden>
       <button id="btnRegen" type="button">Reproposer la liste automatique</button>
-      <label class="btn" for="fFacture">Importer une facture Leclerc (met les prix à jour)</label>
+      <label class="btn" for="fFacture">Importer une facture PDF (Leclerc ou Intermarché)</label>
       <input type="file" id="fFacture" accept="application/pdf" multiple hidden>
       <button id="btnReglages" type="button">Réglages</button>
     </div>
@@ -50,6 +50,7 @@
     <div class="tabs">
       <button type="button" data-v="liste" aria-pressed="true">Ma liste</button>
       <button type="button" data-v="tout" aria-pressed="false">Tous les produits</button>
+      <button type="button" data-v="panier" aria-pressed="false">Remplir le panier</button>
       <button type="button" data-v="histo" aria-pressed="false">Historique</button>
     </div>
     <div id="list"></div>
@@ -62,6 +63,10 @@
       <label>Jeton GitHub<input id="rToken" type="password" autocomplete="off" required></label>
       <small>Jeton « fine-grained » avec accès <i>Contents : Read and write</i> au dépôt des données.</small>
       <label>Dépôt des données<input id="rRepo" value="topinvincent/courses-data" required></label>
+      <label>Recherche Leclerc Drive<input id="rRechLeclerc" placeholder="Colle l'adresse d'une recherche « lait »"></label>
+      <small>Sur le site Leclerc Drive de ton magasin, cherche « lait », copie l'adresse de la page et colle-la ici. L'appli s'en sert pour ouvrir la recherche de chaque produit.</small>
+      <label>Recherche Intermarché<input id="rRechIntermarche" placeholder="https://www.intermarche.com/recherche/lait"></label>
+      <small>Même principe. Laisse vide pour l'adresse par défaut.</small>
       <label>Clé API Anthropic (pour les photos, facultatif)<input id="rCle" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
       <small>Créée sur console.anthropic.com. Chaque analyse photo coûte quelques centimes.</small>
       <div class="actions"><button class="pri" type="submit">Enregistrer</button><button type="button" id="btnAnnuler">Annuler</button></div>

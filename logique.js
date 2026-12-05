@@ -67,27 +67,33 @@ export function proposer(data, jour = aujourdhui()) {
   return { liste, raisons };
 }
 
-// Ajoute une facture lue (voir facture.js) aux données. Renvoie le nombre de nouveaux produits.
+// Ajoute une facture lue (voir facture.js, Leclerc ou Intermarché) aux données.
 export function importerFacture(data, f) {
-  if (data.commandes.some(c => (f.commande && c.commande === f.commande) || (c.date === f.date && c.source === "facture" && c.magasin === "leclerc")))
-    return { deja: true };
+  const m = f.magasin || "leclerc";
+  if (data.commandes.some(c => (f.commande && c.commande === f.commande) || (c.date === f.date && c.source === "facture" && (c.magasin || "leclerc") === m)))
+    return { deja: true, magasin: m };
   const parNom = {};
-  for (const [id, p] of Object.entries(data.produits)) { parNom[norm(p.nom)] = id; if (p.offres?.leclerc) parNom[norm(p.offres.leclerc.nom)] = id; }
-  let nouveaux = 0; const articles = []; let total = 0;
+  for (const [id, p] of Object.entries(data.produits)) { parNom[norm(p.nom)] = id; for (const o of Object.values(p.offres || {})) parNom[norm(o.nom)] = id; for (const n of p.alias || []) parNom[norm(n)] = id; }
+  let nouveaux = 0, ruptures = 0; const articles = []; let total = 0;
   for (const a of f.articles) {
     let id = parNom[norm(a.nom)];
     if (!id) {
       id = slug(a.nom) || "p" + Date.now(); while (data.produits[id]) id += "x";
-      data.produits[id] = { nom: a.nom, rayon: a.rayon, qte: a.qte, offres: {} }; parNom[norm(a.nom)] = id; nouveaux++;
+      data.produits[id] = { nom: a.nom, rayon: a.rayon, qte: Math.max(1, a.qte || a.commande || 1), offres: {} }; parNom[norm(a.nom)] = id; nouveaux++;
     }
-    (data.produits[id].offres ??= {}).leclerc = { nom: a.nom, prix: a.prix, maj: f.date };
+    const p = data.produits[id];
+    const ancien = p.offres?.[m]?.nom;
+    if (ancien && norm(ancien) !== norm(a.nom) && !(p.alias || []).includes(ancien)) (p.alias ??= []).push(ancien);
+    (p.offres ??= {})[m] = { nom: a.nom, prix: a.prix, maj: f.date };
+    if (a.rupture) { ((p.ruptures ??= {})[m] ??= []).push(f.date); ruptures++; }
+    if (!a.qte) continue;
     const ex = articles.find(x => x.id === id);
     if (ex) ex.qte += a.qte; else articles.push({ id, qte: a.qte });
     total += a.prix * a.qte;
   }
-  // Une commande enregistrée à la main le même jour est remplacée par la vraie facture.
-  data.commandes = data.commandes.filter(c => !(c.date === f.date && c.source === "manuel" && c.magasin === "leclerc"));
-  data.commandes.push({ date: f.date, commande: f.commande, total: Math.round(total * 100) / 100, source: "facture", magasin: "leclerc", articles });
+  // Une commande enregistrée avec le bouton le même jour, dans le même magasin, est remplacée par la vraie facture.
+  data.commandes = data.commandes.filter(c => !(c.date === f.date && c.source === "manuel" && (c.magasin || "leclerc") === m));
+  data.commandes.push({ date: f.date, commande: f.commande, total: Math.round(total * 100) / 100, source: "facture", magasin: m, articles });
   data.liste = null;
-  return { nouveaux, articles: articles.length };
+  return { magasin: m, nouveaux, ruptures, articles: articles.length };
 }
