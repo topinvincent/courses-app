@@ -1,11 +1,14 @@
 import { RAYONS } from "./facture.js";
-import { stats, proposer, importerFacture, aujourdhui, norm } from "./logique.js";
+import { stats, proposer, importerFacture, aujourdhui, norm, comparer, prixDe } from "./logique.js";
 import { slug } from "./facture.js";
 
 const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/";
 const SDK = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.10.0/+esm";
 
 const COL = Object.fromEntries(RAYONS);
+const MAGS = () => data.magasins || { leclerc: "Leclerc Drive" };
+const nomMag = m => MAGS()[m] || m;
+const prixEstime = p => { const v = Object.keys(MAGS()).map(m => prixDe(p, m)).filter(x => x != null); return v.length ? Math.min(...v) : 0; };
 const ordre = r => { const i = RAYONS.findIndex(x => x[0] === r); return i < 0 ? 99 : i; };
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -71,7 +74,7 @@ function assurerListe() {
 }
 const soustitre = () => {
   const { derniere, N } = stats(data);
-  return `${data.magasin || "Drive"} · ${N} commande${N > 1 ? "s" : ""} apprise${N > 1 ? "s" : ""}${derniere ? " · dernière le " + dateFr(derniere) : ""}${attente.length ? " · enregistrement…" : ""}`;
+  return `${Object.values(MAGS()).map(n => n.split(" ")[0]).join(" + ")} · ${N} commande${N > 1 ? "s" : ""} apprise${N > 1 ? "s" : ""}${derniere ? " · dernière le " + dateFr(derniere) : ""}${attente.length ? " · enregistrement…" : ""}`;
 };
 
 let vue = "liste";
@@ -81,7 +84,7 @@ function afficher() {
   if (!Object.keys(raisons).length && data.liste) raisons = proposer(data).raisons;
   const L = data.liste || {}, P = data.produits;
   const ids = Object.keys(L).filter(id => P[id]);
-  const tot = ids.reduce((s, id) => s + (P[id].prix || 0) * L[id], 0);
+  const tot = ids.reduce((s, id) => s + prixEstime(P[id]) * L[id], 0);
   $("#total").textContent = eur(tot);
   $("#count").textContent = `${ids.length} produit${ids.length > 1 ? "s" : ""} · estimation`;
   $("#sub").textContent = soustitre();
@@ -89,8 +92,9 @@ function afficher() {
   const rs = Object.keys(par).sort((a, b) => ordre(a) - ordre(b));
   $("#basket").innerHTML = rs.map(r => `<i style="width:${par[r] / ids.length * 100}%;background:${COL[r] || "#999"}"></i>`).join("");
   $("#legend").innerHTML = rs.map(r => `<span style="--c:${COL[r] || "#999"}">${esc(r)} ${par[r]}</span>`).join("");
+  afficherComparaison(L);
   $("#catalogue").innerHTML = Object.values(P).map(p => `<option value="${esc(p.nom)}">`).join("");
-  $("#foot").textContent = "La liste se remplit seule à partir de vos commandes. Après chaque commande, importe la facture PDF : l'appli apprend ce que vous achetez et à quel rythme, puis prépare la liste suivante.";
+  $("#foot").textContent = "La liste se remplit seule. Après chaque commande, appuie sur « J'ai passé la commande » : l'appli enregistre ce qui a été acheté, recalcule ce que vous achetez souvent et à quel rythme (sur les 4 derniers mois), puis prépare la liste suivante.";
 
   if (vue === "histo") return afficherHisto();
   const { S, N } = stats(data);
@@ -101,10 +105,12 @@ function afficher() {
     const rows = g[r].sort((a, b) => (vue === "tout" ? (L[b] ? 1 : 0) - (L[a] ? 1 : 0) : 0) || (S[b]?.n || 0) - (S[a]?.n || 0) || P[a].nom.localeCompare(P[b].nom));
     return `<h2 style="--c:${COL[r] || "#999"}">${esc(r)} <small>${rows.length}</small></h2>` + rows.map(id => {
       const p = P[id], dans = !!L[id], s = S[id];
-      const info = [p.prix ? eur(p.prix) : "", raisons[id] || (s ? `${s.n}/${N} commandes` : "ajouté à la main")].filter(Boolean).join(" · ");
+      const prix = Object.keys(MAGS()).map(m => prixDe(p, m) != null ? `${nomMag(m).split(" ")[0]} ${eur(prixDe(p, m))}` : "").filter(Boolean).join(" · ");
+      const info = [prix, raisons[id] || (s ? `${s.n}/${N} commandes` : "ajouté à la main")].filter(Boolean).join(" · ");
+      const rup = Object.entries(p.ruptures || {}).filter(([, d]) => d.length).map(([m, d]) => `déjà en rupture chez ${nomMag(m)} (${dateFr(d.at(-1))})`).join(", ");
       return `<div class="row${dans ? "" : " off"}" data-id="${esc(id)}">
         <input type="checkbox" ${dans ? "checked" : ""} aria-label="Dans la liste">
-        <div class="n">${esc(p.nom)}<em>${esc(info)}</em></div>
+        <div class="n">${esc(p.nom)}<em>${esc(info)}</em>${rup ? `<em class="warn">${esc(rup)}</em>` : ""}</div>
         <div class="q"><button type="button" data-a="-" aria-label="Moins">−</button><b>${L[id] || p.qte || 1}</b><button type="button" data-a="+" aria-label="Plus">+</button></div>
       </div>`;
     }).join("");
@@ -112,7 +118,7 @@ function afficher() {
 }
 function afficherHisto() {
   const c = [...data.commandes].sort((a, b) => b.date.localeCompare(a.date));
-  $("#list").innerHTML = c.length ? c.map(x => `<div class="histo"><b>${esc(dateFr(x.date))}</b><span>${x.articles.length} produits${x.source === "manuel" ? " · sans facture" : ""}</span><span>${x.total ? esc(eur(x.total)) : ""}</span></div>`).join("") : `<div class="msg">Aucune commande pour l'instant.</div>`;
+  $("#list").innerHTML = c.length ? c.map(x => `<div class="histo"><b>${esc(dateFr(x.date))}</b><span>${esc(nomMag(x.magasin || "leclerc"))} · ${x.articles.length} produits</span><span>${x.total ? esc(eur(x.total)) : ""}</span></div>`).join("") : `<div class="msg">Aucune commande pour l'instant.</div>`;
 }
 
 $("#list").addEventListener("change", e => {
@@ -131,7 +137,7 @@ $("#add").addEventListener("submit", e => {
   e.preventDefault(); const nom = $("#addName").value.trim(); if (!nom) return; $("#addName").value = "";
   let id = Object.keys(data.produits).find(k => norm(data.produits[k].nom) === norm(nom));
   modifier(d => {
-    if (!id) { id = slug(nom) || "p" + Date.now(); while (d.produits[id] && norm(d.produits[id].nom) !== norm(nom)) id += "x"; d.produits[id] ??= { nom, rayon: "Divers", prix: 0, qte: 1 }; }
+    if (!id) { id = slug(nom) || "p" + Date.now(); while (d.produits[id] && norm(d.produits[id].nom) !== norm(nom)) id += "x"; d.produits[id] ??= { nom, rayon: "Divers", qte: 1, offres: {} }; }
     d.liste ??= {}; d.liste[id] = d.liste[id] || d.produits[id].qte || 1;
   }, "Ajout de " + nom);
   toast(nom + " ajouté");
@@ -145,15 +151,31 @@ $("#btnRegen").onclick = e => confirmer(e.currentTarget, () => {
   const p = proposer(data); raisons = p.raisons;
   modifier(d => { d.liste = { ...p.liste }; d.listeAuto = aujourdhui(); }, "Liste reproposée"); toast("Liste automatique remise");
 });
-$("#btnPassee").onclick = e => confirmer(e.currentTarget, () => {
-  const L = data.liste || {}; const ids = Object.keys(L); if (!ids.length) return toast("La liste est vide");
-  const total = ids.reduce((s, id) => s + (data.produits[id]?.prix || 0) * L[id], 0);
+$("#btnPassee").onclick = () => {
+  const pan = $("#passeePanel"); pan.hidden = !pan.hidden;
+  $("#choixMagasin").innerHTML = Object.entries(MAGS()).map(([m, n]) => `<button class="pri" type="button" data-m="${esc(m)}">Chez ${esc(n)}</button>`).join("") + `<button type="button" data-m="">Annuler</button>`;
+};
+$("#choixMagasin").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return; $("#passeePanel").hidden = true; const m = b.dataset.m; if (!m) return;
+  const L = data.liste || {}; const ids = Object.keys(L).filter(id => data.produits[id]); if (!ids.length) return toast("La liste est vide");
+  const total = ids.reduce((s, id) => s + (prixDe(data.produits[id], m) ?? prixEstime(data.produits[id])) * L[id], 0);
   modifier(d => {
-    d.commandes.push({ date: aujourdhui(), total: Math.round(total * 100) / 100, source: "manuel", articles: ids.map(id => ({ id, qte: L[id] })) });
+    d.commandes.push({ date: aujourdhui(), magasin: m, total: Math.round(total * 100) / 100, source: "manuel", articles: ids.map(id => ({ id, qte: L[id] })) });
     const p = proposer(d); d.liste = p.liste; d.listeAuto = aujourdhui();
-  }, "Commande enregistrée");
-  raisons = proposer(data).raisons; toast("Commande enregistrée, liste suivante prête");
+  }, "Commande passée chez " + nomMag(m));
+  raisons = proposer(data).raisons; retires.clear(); toast(`Commande ${nomMag(m)} enregistrée. Liste suivante prête.`);
 });
+function afficherComparaison(L) {
+  const box = $("#compare"); const mags = Object.keys(MAGS());
+  if (mags.length < 2 || !Object.keys(L).length) { box.hidden = true; return; }
+  const c = comparer(data, L); box.hidden = false;
+  if (!c.communs) { box.innerHTML = `<div class="note">Pas encore assez de prix connus pour comparer les magasins.</div>`; return; }
+  const tri = [...c.res].sort((a, b) => a.comp - b.comp); const max = tri.at(-1).comp || 1;
+  const ecart = tri.at(-1).comp - tri[0].comp;
+  box.innerHTML = `<div class="verdict">${ecart < 1 ? "Prix équivalents" : `${esc(nomMag(tri[0].magasin))} moins cher d'environ ${esc(eur(ecart))}`}</div>
+    <div class="note">Sur ${c.communs} produits de la liste dont on connaît le prix dans les deux magasins (derniers prix vus, hors promos).</div>` +
+    c.res.map(r => `<div class="cmp${r.magasin === tri[0].magasin && ecart >= 1 ? " best" : ""}"><span>${esc(nomMag(r.magasin))}${r.inconnus ? ` <small class="note">· ${r.inconnus} sans prix connu</small>` : ""}${r.ruptures ? ` <small class="warn">· ${r.ruptures} déjà en rupture</small>` : ""}</span><b>${esc(eur(r.comp))}</b><div class="bar"><i style="width:${r.comp / max * 100}%"></i></div></div>`).join("");
+}
 $("#btnCopier").onclick = async () => {
   const L = data.liste || {}; const ids = Object.keys(L).filter(id => data.produits[id]).sort((a, b) => ordre(data.produits[a].rayon) - ordre(data.produits[b].rayon));
   let t = "", r = ""; ids.forEach(id => { const p = data.produits[id]; if (p.rayon !== r) { r = p.rayon; t += `\n${r}\n`; } t += `- ${L[id] > 1 ? L[id] + " × " : ""}${p.nom}\n`; });
@@ -240,7 +262,7 @@ $("#photoPanel").addEventListener("click", e => {
     for (const [k, x] of choix) {
       if (k === "manque") d.liste[x.id] = d.produits[x.id]?.qte || 1;
       else if (k === "enStock") delete d.liste[x.id];
-      else { let id = slug(x.nom) || "p" + Date.now(); while (d.produits[id] && norm(d.produits[id].nom) !== norm(x.nom)) id += "x"; d.produits[id] ??= { nom: x.nom, rayon: COL[x.rayon] ? x.rayon : "Divers", prix: 0, qte: 1 }; d.liste[id] = 1; }
+      else { let id = slug(x.nom) || "p" + Date.now(); while (d.produits[id] && norm(d.produits[id].nom) !== norm(x.nom)) id += "x"; d.produits[id] ??= { nom: x.nom, rayon: COL[x.rayon] ? x.rayon : "Divers", qte: 1, offres: {} }; d.liste[id] = 1; }
     }
   }, "Liste ajustée d'après les photos");
   $("#photoPanel").hidden = true; sug = null; toast(choix.length + " changement" + (choix.length > 1 ? "s" : "") + " appliqué" + (choix.length > 1 ? "s" : ""));

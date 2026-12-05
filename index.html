@@ -20,20 +20,26 @@
   </header>
   <div class="basket" id="basket"></div>
   <div class="legend" id="legend"></div>
+  <div class="compare" id="compare"></div>
 
   <section id="vueListe" hidden>
     <div class="actions">
-      <button class="pri" id="btnCopier" type="button">Copier la liste</button>
-      <label class="btn" for="fFacture">Importer une facture</label>
-      <input type="file" id="fFacture" accept="application/pdf" multiple hidden>
+      <button class="pri" id="btnPassee" type="button">J'ai passé la commande</button>
+      <button id="btnCopier" type="button">Copier la liste</button>
       <label class="btn" for="fPhotos">Photos frigo / placard</label>
       <input type="file" id="fPhotos" accept="image/*" multiple hidden>
       <button id="btnMenu" type="button" aria-expanded="false">Plus…</button>
     </div>
     <div class="menu" id="menu" hidden>
       <button id="btnRegen" type="button">Reproposer la liste automatique</button>
-      <button id="btnPassee" type="button">Commande passée sans facture</button>
+      <label class="btn" for="fFacture">Importer une facture Leclerc (met les prix à jour)</label>
+      <input type="file" id="fFacture" accept="application/pdf" multiple hidden>
       <button id="btnReglages" type="button">Réglages</button>
+    </div>
+    <div class="panel" id="passeePanel" hidden>
+      <h3>Où as-tu passé la commande ?</h3>
+      <p class="note">La liste actuelle est enregistrée comme achetée. L'appli apprend dessus et prépare la liste suivante.</p>
+      <div class="actions" id="choixMagasin"></div>
     </div>
     <div class="panel" id="photoPanel" hidden></div>
     <form class="add" id="add">
