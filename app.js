@@ -4,6 +4,19 @@ import { slug } from "./facture.js";
 
 const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/";
 const SDK = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.10.0/+esm";
+// Coût d'une analyse photo : tarif claude-opus-5-5 (4 $ / 20 $ par million de jetons), converti en euros.
+const DOLLAR_PAR_EURO = 1.15;
+const coutEuros = u => ((u.input_tokens || 0) * 4 + (u.cache_creation_input_tokens || 0) * 5 + (u.cache_read_input_tokens || 0) * 0.4 + (u.output_tokens || 0) * 20) / 1e6 / DOLLAR_PAR_EURO;
+const euros = x => x.toLocaleString("fr-FR", { style: "currency", currency: "EUR" });
+function credit() {
+  const a = data?.api; if (!a?.budget) return null;
+  const reste = Math.max(0, a.budget - (a.depense || 0)), moyen = a.analyses ? a.depense / a.analyses : 0.05;
+  return { reste, photos: Math.floor(reste / moyen), estime: !a.analyses };
+}
+function afficherCredit() {
+  const c = credit();
+  $("#lblPhotos").textContent = c ? `Photos frigo / placard (≈ ${c.photos} restante${c.photos > 1 ? "s" : ""})` : "Photos frigo / placard";
+}
 
 const COL = Object.fromEntries(RAYONS);
 const MAGS = () => data.magasins || { leclerc: "Leclerc Drive" };
@@ -80,6 +93,7 @@ const soustitre = () => {
 let vue = "liste";
 const retires = new Set(); // retirés pendant cette visite : restent visibles, grisés, pour pouvoir annuler
 function afficher() {
+  afficherCredit();
   if (!data) return;
   if (!Object.keys(raisons).length && data.liste) raisons = proposer(data).raisons;
   const L = data.liste || {}, P = data.produits;
@@ -99,13 +113,25 @@ function afficher() {
   if (vue === "histo") return afficherHisto();
   if (vue === "panier") return afficherPanier();
   const { S, N } = stats(data);
+  $("#recherche").hidden = vue !== "cherche";
+  if (vue === "cherche") {
+    const q = $("#q").value.trim();
+    if (!q) { $("#list").innerHTML = `<div class="msg">Tape quelques lettres : « yaourt », « jambn », « lessive »… Les fautes et les mots partiels sont acceptés.</div>`; return; }
+    const res = chercher(q);
+    $("#list").innerHTML = res.length ? `<p class="note">${res.length} résultat${res.length > 1 ? "s" : ""}</p>` + res.slice(0, 60).map(id => ligne(id, L, S, N)).join("")
+      : `<div class="msg">Aucun produit ne ressemble à « ${esc(q)} ». Tu peux l'ajouter avec le champ « Ajouter un produit ».</div>`;
+    return;
+  }
   const montres = vue === "liste" ? [...new Set([...ids, ...[...retires].filter(id => P[id])])] : Object.keys(P);
   if (!montres.length) { $("#list").innerHTML = `<div class="msg">La liste est vide. Importe une facture ou ajoute un produit.</div>`; return; }
   const g = {}; montres.forEach(id => (g[P[id].rayon] ??= []).push(id));
   $("#list").innerHTML = Object.keys(g).sort((a, b) => ordre(a) - ordre(b)).map(r => {
     const rows = g[r].sort((a, b) => (vue === "tout" ? (L[b] ? 1 : 0) - (L[a] ? 1 : 0) : 0) || (S[b]?.n || 0) - (S[a]?.n || 0) || P[a].nom.localeCompare(P[b].nom));
-    return `<h2 style="--c:${COL[r] || "#999"}">${esc(r)} <small>${rows.length}</small></h2>` + rows.map(id => {
-      const p = P[id], dans = !!L[id], s = S[id];
+    return `<h2 style="--c:${COL[r] || "#999"}">${esc(r)} <small>${rows.length}</small></h2>` + rows.map(id => ligne(id, L, S, N)).join("");
+  }).join("");
+}
+function ligne(id, L, S, N) {
+      const P = data.produits, p = P[id], dans = !!L[id], s = S[id];
       const prix = Object.keys(MAGS()).map(m => prixDe(p, m) != null ? `${nomMag(m).split(" ")[0]} ${eur(prixDe(p, m))}` : "").filter(Boolean).join(" · ");
       const info = [prix, raisons[id] || (s ? `${s.n}/${N} commandes` : "ajouté à la main")].filter(Boolean).join(" · ");
       const rup = Object.entries(p.ruptures || {}).filter(([, d]) => d.length).map(([m, d]) => `déjà en rupture chez ${nomMag(m)} (${dateFr(d.at(-1))})`).join(", ");
@@ -114,9 +140,57 @@ function afficher() {
         <div class="n">${esc(p.nom)}<em>${esc(info)}</em>${rup ? `<em class="warn">${esc(rup)}</em>` : ""}</div>
         <div class="q"><button type="button" data-a="-" aria-label="Moins">−</button><b>${L[id] || p.qte || 1}</b><button type="button" data-a="+" aria-label="Plus">+</button></div>
       </div>`;
-    }).join("");
-  }).join("");
 }
+
+// ---------- Recherche approximative ----------
+// Chaque mot tapé doit ressembler à un mot du produit (nom, noms en magasin, rayon) :
+// début de mot, morceau de mot, ou une à deux fautes de frappe.
+const mots = t => norm(t).replace(/[^a-z0-9]+/g, " ").split(" ").filter(w => w.length > 1 || /\d/.test(w));
+function distance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let pp = null, prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]; let min = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (pp && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) cur[j] = Math.min(cur[j], pp[j - 2] + 1); // lettres inversées
+      min = Math.min(min, cur[j]);
+    }
+    if (min > max) return max + 1;
+    pp = prev; prev = cur;
+  }
+  return prev[b.length];
+}
+function scoreMot(q, ws) {
+  let best = 0;
+  const tol = q.length >= 7 ? 2 : q.length >= 4 ? 1 : 0;
+  for (const w of ws) {
+    let s = 0;
+    if (w === q) s = 10;
+    else if (w.startsWith(q)) s = 8;
+    else if (q.length >= 3 && w.includes(q)) s = 6;
+    else if (tol) {
+      const d = Math.min(distance(q, w, tol), q.length >= 5 && w.length > q.length ? distance(q, w.slice(0, q.length), tol) : tol + 1, q.endsWith("s") || q.endsWith("x") ? distance(q.slice(0, -1), w, tol) : tol + 1);
+      if (d <= tol) s = 5 - d;
+    }
+    if (s > best) best = s;
+  }
+  return best;
+}
+function chercher(q) {
+  const qs = mots(q); if (!qs.length) return [];
+  const { S } = stats(data), res = [];
+  for (const [id, p] of Object.entries(data.produits)) {
+    const ws = [...new Set(mots([p.nom, ...Object.values(p.offres || {}).map(o => o.nom), ...(p.alias || []), p.rayon].join(" ")))];
+    let tot = 0, trouves = 0;
+    for (const w of qs) { const sc = scoreMot(w, ws); if (sc) { trouves++; tot += sc; } }
+    if (trouves) res.push([id, trouves, tot + Math.min(3, S[id]?.n || 0) * 0.5 + (mots(p.nom)[0]?.startsWith(qs[0]) ? 3 : mots(p.nom).some(w => w.startsWith(qs[0])) ? 1 : 0)]);
+  }
+  // Tous les mots trouvés en priorité ; sinon les produits qui en ont le plus (au moins la moitié).
+  const max = Math.max(0, ...res.map(r => r[1]));
+  return res.filter(r => r[1] === max && max >= Math.ceil(qs.length / 2)).sort((a, b) => b[2] - a[2] || data.produits[a[0]].nom.localeCompare(data.produits[b[0]].nom)).map(r => r[0]);
+}
+$("#q").addEventListener("input", () => afficher());
 // ---------- Mode « remplir le panier » ----------
 let magPanier = null;
 // Texte de recherche : le nom du produit chez ce magasin, sans le poids ni le conditionnement.
@@ -186,7 +260,7 @@ $("#list").addEventListener("click", e => {
   const delta = b.dataset.a === "+" ? 1 : -1;
   modifier(d => { d.liste ??= {}; const q = (d.liste[id] || 0) + delta; if (q <= 0) delete d.liste[id]; else d.liste[id] = q; }, "Quantité modifiée");
 });
-document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { vue = b.dataset.v; retires.clear(); document.querySelectorAll(".tabs button").forEach(x => x.setAttribute("aria-pressed", x === b)); afficher(); });
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { vue = b.dataset.v; retires.clear(); document.querySelectorAll(".tabs button").forEach(x => x.setAttribute("aria-pressed", x === b)); afficher(); if (vue === "cherche") $("#q").focus(); });
 $("#add").addEventListener("submit", e => {
   e.preventDefault(); const nom = $("#addName").value.trim(); if (!nom) return; $("#addName").value = "";
   let id = Object.keys(data.produits).find(k => norm(data.produits[k].nom) === norm(nom));
@@ -294,6 +368,10 @@ Raisons courtes en français, moins de 10 mots. Ne conclus rien sur ce qui n'est
       output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
       messages: [{ role: "user", content: [...imgs.map(d => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: d } })), { type: "text", text: consigne }] }],
     });
+    const cout = coutEuros(rep.usage || {});
+    modifier(d => { d.api ??= {}; d.api.depense = (d.api.depense || 0) + cout; d.api.analyses = (d.api.analyses || 0) + 1; }, "Coût d'une analyse photo");
+    const c = credit();
+    const bilan = `<p class="note">Cette analyse a coûté environ ${euros(cout)}.` + (c ? ` Crédit restant estimé : ${euros(c.reste)}, soit environ ${c.photos} analyse${c.photos > 1 ? "s" : ""}.` : ` Indique le crédit mis sur la clé dans les réglages pour voir ce qu'il reste.`) + `</p>`;
     if (rep.stop_reason === "refusal") throw new Error("Claude a refusé d'analyser ces photos.");
     const txt = rep.content.filter(b => b.type === "text").map(b => b.text).join("");
     const r = JSON.parse(txt);
@@ -301,9 +379,9 @@ Raisons courtes en français, moins de 10 mots. Ne conclus rien sur ce qui n'est
     sug = { manque: r.manque.filter(x => P[x.id] && !L[x.id]), enStock: r.enStock.filter(x => P[x.id] && L[x.id]), nouveaux: r.nouveaux.filter(x => x.nom) };
     const sec = (t, arr, k, lab) => arr.length ? `<h3>${t}</h3>` + arr.map((x, j) => `<label class="sug"><input type="checkbox" checked data-k="${k}" data-j="${j}"><span>${esc(lab(x))}<em>${esc(x.raison)}</em></span></label>`).join("") : "";
     const html = sec("À ajouter", sug.manque, "manque", x => P[x.id].nom) + sec("Encore en stock, à retirer", sug.enStock, "enStock", x => P[x.id].nom) + sec("Nouveaux produits repérés", sug.nouveaux, "nouveaux", x => x.nom);
-    pan.innerHTML = html ? html + `<div class="actions"><button class="pri" id="btnAppliquer" type="button">Appliquer</button><button id="btnFermer" type="button">Ignorer</button></div>` : `<h3>Rien à changer d'après ces photos</h3><div class="actions"><button id="btnFermer" type="button">Fermer</button></div>`;
+    pan.innerHTML = html ? html + bilan + `<div class="actions"><button class="pri" id="btnAppliquer" type="button">Appliquer</button><button id="btnFermer" type="button">Ignorer</button></div>` : `<h3>Rien à changer d'après ces photos</h3>${bilan}<div class="actions"><button id="btnFermer" type="button">Fermer</button></div>`;
   } catch (err) {
-    const m = err?.status === 401 ? "Clé API refusée. Vérifie-la dans les réglages." : err?.status === 429 ? "Trop de demandes, réessaie dans une minute." : (err.message || "Erreur inconnue");
+    const m = err?.status === 401 ? "Clé API refusée. Vérifie-la dans les réglages." : /credit balance/i.test(err?.message || "") ? "Crédit épuisé sur la clé API. Recharge-le sur platform.claude.com (Facturation), puis indique le nouveau montant dans les réglages." : err?.status === 429 ? "Trop de demandes, réessaie dans une minute." : (err.message || "Erreur inconnue");
     pan.innerHTML = `<h3>Analyse impossible</h3><p class="note">${esc(m)}</p><div class="actions"><button id="btnFermer" type="button">Fermer</button></div>`;
   }
 });
@@ -325,13 +403,23 @@ $("#photoPanel").addEventListener("click", e => {
 // ---------- Réglages et démarrage ----------
 function ouvrirReglages() {
   const c = cfg(); $("#rToken").value = c.token; $("#rRepo").value = c.repo; $("#rCle").value = c.cle; $("#rRechLeclerc").value = lire("rech_leclerc"); $("#rRechIntermarche").value = lire("rech_intermarche");
+  const a = data?.api, cr = credit(); $("#rCredit").value = a?.budget || "";
+  $("#infoCredit").textContent = cr ? `Dépensé depuis le dernier rechargement : ${euros(a.depense || 0)} en ${a.analyses || 0} analyse${a.analyses > 1 ? "s" : ""}. Reste environ ${euros(cr.reste)}.` : "";
   $("#vueListe").hidden = true; $("#vueReglages").hidden = false; $("#btnAnnuler").hidden = !c.token;
 }
 $("#btnReglages").onclick = ouvrirReglages;
+$("#btnRecharge").onclick = () => {
+  const b = parseFloat($("#rCredit").value.replace(",", "."));
+  if (!data || !(b > 0)) return toast("Indique d'abord le montant mis sur la clé.");
+  modifier(d => { d.api = { budget: b, depense: 0, analyses: 0, depuis: aujourdhui() }; }, "Crédit de la clé API rechargé");
+  $("#infoCredit").textContent = `Compteur remis à zéro : ${euros(b)} disponibles.`;
+};
 $("#btnAnnuler").onclick = () => { $("#vueReglages").hidden = true; $("#vueListe").hidden = false; };
 $("#formReglages").addEventListener("submit", e => {
   e.preventDefault();
   ecrire("gh_token", $("#rToken").value.trim()); ecrire("gh_repo", $("#rRepo").value.trim()); ecrire("anthropic_key", $("#rCle").value.trim()); ecrire("rech_leclerc", $("#rRechLeclerc").value.trim()); ecrire("rech_intermarche", $("#rRechIntermarche").value.trim());
+  const b = parseFloat($("#rCredit").value.replace(",", "."));
+  if (data && b > 0 && b !== data.api?.budget) modifier(d => { d.api = { budget: b, depense: 0, analyses: 0, depuis: aujourdhui() }; }, "Crédit de la clé API");
   demarrer();
 });
 async function demarrer() {

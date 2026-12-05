@@ -56,3 +56,4 @@ small,.note{color:var(--mute);font-size:13px}
 .cmp b{font-variant-numeric:tabular-nums;white-space:nowrap}
 .verdict{font-weight:700;font-size:15px}
 .warn{color:var(--tom)}
+.recherche{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}

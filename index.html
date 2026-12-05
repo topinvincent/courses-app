@@ -26,7 +26,7 @@
     <div class="actions">
       <button class="pri" id="btnPassee" type="button">J'ai passé la commande</button>
       <button id="btnCopier" type="button">Copier la liste</button>
-      <label class="btn" for="fPhotos">Photos frigo / placard</label>
+      <label class="btn" for="fPhotos" id="lblPhotos">Photos frigo / placard</label>
       <input type="file" id="fPhotos" accept="image/*" multiple hidden>
       <button id="btnMenu" type="button" aria-expanded="false">Plus…</button>
     </div>
@@ -49,10 +49,12 @@
     </form>
     <div class="tabs">
       <button type="button" data-v="liste" aria-pressed="true">Ma liste</button>
+      <button type="button" data-v="cherche" aria-pressed="false">Rechercher</button>
       <button type="button" data-v="tout" aria-pressed="false">Tous les produits</button>
       <button type="button" data-v="panier" aria-pressed="false">Remplir le panier</button>
       <button type="button" data-v="histo" aria-pressed="false">Historique</button>
     </div>
+    <div class="recherche" id="recherche" hidden><input id="q" type="search" placeholder="Chercher un produit (les fautes sont acceptées)" autocomplete="off" enterkeyhint="search"></div>
     <div id="list"></div>
   </section>
 
@@ -68,7 +70,11 @@
       <label>Recherche Intermarché<input id="rRechIntermarche" placeholder="https://www.intermarche.com/recherche/lait"></label>
       <small>Même principe. Laisse vide pour l'adresse par défaut.</small>
       <label>Clé API Anthropic (pour les photos, facultatif)<input id="rCle" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
-      <small>Créée sur console.anthropic.com. Chaque analyse photo coûte quelques centimes.</small>
+      <small>Créée sur platform.claude.com. Chaque analyse photo coûte quelques centimes.</small>
+      <label>Crédit mis sur la clé (€)<input id="rCredit" inputmode="decimal" placeholder="5"></label>
+      <small>L'appli ne peut pas lire ton solde : elle additionne le coût réel de chaque analyse et le déduit de ce montant. Le compteur est partagé entre les téléphones.</small>
+      <div class="actions"><button type="button" id="btnRecharge">J'ai rechargé : remettre le compteur à zéro</button></div>
+      <small id="infoCredit"></small>
       <div class="actions"><button class="pri" type="submit">Enregistrer</button><button type="button" id="btnAnnuler">Annuler</button></div>
     </form>
   </section>
